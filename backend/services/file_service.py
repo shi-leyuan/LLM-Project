@@ -12,6 +12,8 @@ from services.embedding_provider import embed_texts
 from services.metadata_store import upsert_file, delete_file as delete_meta, load_files, list_files
 from services.vector_store import get_vector_store
 from services.rag_config_service import get_rag_config
+from services.transit_import_service import import_transit_file
+from services.transit_db_service import clear_transit_data_by_file
 
 
 def _now() -> str:
@@ -78,6 +80,27 @@ async def upload_document(file: UploadFile) -> dict:
     }
 
     upsert_file(file_id, meta)
+
+        # 尝试导入公交结构化数据。
+    # 如果文件不是公交数据，则不影响普通 RAG 流程。
+    transit_import_result = None
+
+    if ext in {".csv", ".txt", ".xlsx", ".xls"}:
+        try:
+            transit_import_result = import_transit_file(file_id, file_path)
+
+            meta["transit_type"] = transit_import_result.get("type")
+            meta["transit_import_result"] = transit_import_result
+            meta["updated_at"] = _now()
+
+            upsert_file(file_id, meta)
+
+        except Exception as exc:
+            meta["transit_type"] = "failed"
+            meta["transit_import_error"] = str(exc)
+            meta["updated_at"] = _now()
+
+            upsert_file(file_id, meta)
 
     if get_rag_config().get("auto_build_after_upload", True):
         return build_file_knowledge(file_id)
@@ -230,22 +253,58 @@ def build_file_knowledge(file_id: str) -> dict:
     return index_file(file_id)
 
 
+def _safe_unlink(path_value) -> None:
+    if not path_value:
+        return
+
+    path = Path(path_value)
+
+    if not path.exists():
+        return
+
+    if path.is_file():
+        path.unlink()
+
+
 def remove_file(file_id: str) -> None:
     files = load_files()
+
     if file_id not in files:
         raise HTTPException(status_code=404, detail="文件不存在。")
+
     meta = files[file_id]
 
+    # 1. 删除向量库中属于该文件的向量
     get_vector_store().delete_by_file(file_id)
 
-    for key in ["pdf_path", "parsed_path", "chunks_path"]:
-        path = Path(meta.get(key, ""))
-        if path.exists():
-            path.unlink()
-    # 兼容旧路径。
-    for path in [_parsed_path(file_id), _chunks_path(file_id)]:
-        if path.exists():
-            path.unlink()
+    # 2. 删除结构化公交数据库中的该文件数据
+    clear_transit_data_by_file(file_id)
+
+    # 3. 删除本地文件
+    candidate_paths = [
+        meta.get("pdf_path"),       # 兼容旧版本
+        meta.get("source_path"),    # 新版本原始文件路径
+        meta.get("parsed_path"),
+        meta.get("chunks_path"),
+        _parsed_path(file_id),
+        _chunks_path(file_id),
+    ]
+
+    seen = set()
+
+    for path in candidate_paths:
+        if not path:
+            continue
+
+        path_str = str(path)
+
+        if path_str in seen:
+            continue
+
+        seen.add(path_str)
+        _safe_unlink(path_str)
+
+    # 3. 删除文件元数据
     delete_meta(file_id)
 
 

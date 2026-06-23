@@ -5,7 +5,9 @@ from services.embedding_provider import embed_texts
 from services.vector_store import get_vector_store
 from services.llm_provider import LLMProvider
 from services.rag_config_service import get_rag_config
-
+from services.transit_intent_service import detect_transit_intent
+from services.transit_query_service import get_line_stops, format_line_stops_answer
+from services.transit_travel_service import estimate_transit_travel, format_travel_answer
 
 def _normalize_top_k(top_k: int | None) -> int:
     config = get_rag_config()
@@ -29,6 +31,44 @@ def search(question: str, top_k: int | None = None) -> List[Dict[str, Any]]:
 
 
 def ask_question(question: str, top_k: int | None = None) -> Dict[str, Any]:
+    # 1. 优先判断是否为公交结构化查询
+    transit_intent = detect_transit_intent(question)
+
+    if transit_intent.get("intent") == "line_stops":
+        line_no = transit_intent.get("line_no")
+        direction = transit_intent.get("direction")
+
+        result = get_line_stops(line_no=line_no, direction=direction)
+        answer = format_line_stops_answer(result)
+
+        return {
+            "question": question,
+            "answer": answer,
+            "sources": [],
+            "llm_mode": "transit_sql",
+            "model": "SQLite + bus_stops",
+            "answer_mode": "transit_sql_line_stops",
+            "message": "本次回答来自公交结构化数据库 bus_stops 表，不使用向量检索。",
+        }
+    
+    if transit_intent.get("intent") in {"travel_time", "route_plan"}:
+        origin = transit_intent.get("origin")
+        destination = transit_intent.get("destination")
+
+        result = estimate_transit_travel(origin=origin, destination=destination)
+        answer = format_travel_answer(result)
+
+        return {
+            "question": question,
+            "answer": answer,
+            "sources": [],
+            "llm_mode": "transit_sql",
+            "model": "SQLite + bus_stops + ride_records",
+            "answer_mode": f"transit_sql_{transit_intent.get('intent')}",
+            "message": "本次回答来自公交结构化数据库，不使用向量检索。",
+        }
+    
+    # 2. 其他问题继续走原来的 RAG 流程
     config = get_rag_config()
     top_k = _normalize_top_k(top_k)
     vector_store = get_vector_store()

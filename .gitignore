@@ -130,3 +130,9 @@ Archive/
 *.7z
 *.tar
 *.gz
+
+# Local exports (do not commit large CSV/XLSX exports)
+*.xlsx
+*.xls
+test*.csv
+*.export.csv

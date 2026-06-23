@@ -1,6 +1,6 @@
-from fastapi import FastAPI, UploadFile, File, Query
+from fastapi import FastAPI, UploadFile, File, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-
+from services.transit_db_service import init_transit_db, transit_stats
 from core.config import settings
 from core.schemas import (
     UploadResponse,
@@ -34,8 +34,19 @@ from services.vector_admin_service import (
     clear_vector_store,
     rebuild_all_vectors,
 )
+from services.transit_import_service import import_transit_file
+from services.metadata_store import load_files, upsert_file
+from services.transit_db_service import get_conn
+from services.transit_query_service import get_line_stops, format_line_stops_answer
+from services.transit_travel_service import estimate_transit_travel, format_travel_answer
+
 
 app = FastAPI(title="公交大模型 RAG 系统", version="3.0.0")
+init_transit_db()
+
+@app.get("/api/transit/stats")
+def get_transit_stats():
+    return transit_stats()
 
 app.add_middleware(
     CORSMiddleware,
@@ -171,4 +182,102 @@ def stats():
         "vector_store": settings.VECTOR_STORE,
         "llm_mode": settings.LLM_MODE,
         "model": settings.LLM_MODEL if settings.LLM_MODE.lower() == "api" else settings.LOCAL_LLM_MODEL,
+    }
+
+@app.post("/api/transit/import/{file_id}")
+def import_transit_file_api(file_id: str):
+    files = load_files()
+
+    if file_id not in files:
+        raise HTTPException(status_code=404, detail="文件不存在。")
+
+    meta = files[file_id]
+
+    source_path = meta.get("source_path") or meta.get("pdf_path")
+
+    if not source_path:
+        raise HTTPException(status_code=400, detail="文件缺少 source_path。")
+
+    try:
+        result = import_transit_file(file_id, source_path)
+
+        meta["transit_type"] = result.get("type")
+        meta["transit_import_result"] = result
+
+        upsert_file(file_id, meta)
+
+        return {
+            "message": "公交结构化数据导入完成。",
+            "result": result,
+        }
+
+    except Exception as exc:
+        meta["transit_type"] = "failed"
+        meta["transit_import_error"] = str(exc)
+
+        upsert_file(file_id, meta)
+
+        raise HTTPException(status_code=500, detail=f"导入失败：{exc}")
+    
+@app.get("/api/transit/stops/sample")
+def sample_bus_stops(limit: int = 20):
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT line_no, direction, stop_no, stop_name, lng, lat
+            FROM bus_stops
+            ORDER BY line_no, direction, stop_no
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    return {
+        "items": [dict(row) for row in rows]
+    }
+
+
+@app.get("/api/transit/rides/sample")
+def sample_ride_records(limit: int = 20):
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT 
+                card_id,
+                board_time,
+                board_station,
+                direction,
+                line_no,
+                alight_station,
+                alight_time,
+                travel_time_text,
+                travel_time_seconds,
+                stop_count
+            FROM ride_records
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    return {
+        "items": [dict(row) for row in rows]
+    }
+
+@app.get("/api/transit/lines/{line_no}/stops")
+def query_line_stops(line_no: str, direction: int | None = None):
+    result = get_line_stops(line_no=line_no, direction=direction)
+
+    return {
+        "answer": format_line_stops_answer(result),
+        "data": result,
+    }
+
+
+@app.get("/api/transit/travel")
+def query_transit_travel(origin: str, destination: str):
+    result = estimate_transit_travel(origin, destination)
+
+    return {
+        "answer": format_travel_answer(result),
+        "data": result,
     }

@@ -8,6 +8,7 @@ PARSED_DIR = STORAGE_DIR / "parsed"
 CHUNKS_DIR = STORAGE_DIR / "chunks"
 VECTOR_DIR = STORAGE_DIR / "vector_db"
 METADATA_DIR = STORAGE_DIR / "metadata"
+TRANSIT_DB_PATH = STORAGE_DIR / "transit_data.db"
 FILES_META_PATH = METADATA_DIR / "files.json"
 RAG_CONFIG_PATH = METADATA_DIR / "rag_config.json"
 
