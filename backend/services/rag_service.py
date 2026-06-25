@@ -47,6 +47,7 @@ def ask_question(question: str, top_k: int | None = None) -> Dict[str, Any]:
                 "model": llm.model_name(),
                 "answer_mode": "empty_knowledge_base",
                 "message": "当前配置禁止在无知识库上下文时使用大模型自身知识回答。",
+                "evaluation": None,
             }
         answer = llm.generate(question, [])
         return {
@@ -57,6 +58,7 @@ def ask_question(question: str, top_k: int | None = None) -> Dict[str, Any]:
             "model": llm.model_name(),
             "answer_mode": "llm_only",
             "message": "当前没有上传文件或知识库为空，本次回答由大模型基于自身知识生成。",
+            "evaluation": None,
         }
 
     contexts = search(question, top_k=top_k)
@@ -70,6 +72,7 @@ def ask_question(question: str, top_k: int | None = None) -> Dict[str, Any]:
                 "model": llm.model_name(),
                 "answer_mode": "no_hit",
                 "message": "当前配置禁止在无检索上下文时使用大模型自身知识回答。",
+                "evaluation": None,
             }
         answer = llm.generate(question, [])
         return {
@@ -80,9 +83,19 @@ def ask_question(question: str, top_k: int | None = None) -> Dict[str, Any]:
             "model": llm.model_name(),
             "answer_mode": "llm_only_no_hit",
             "message": "知识库中没有检索到足够相关的内容，本次回答由大模型基于自身知识生成。",
+            "evaluation": None,
         }
 
     answer = llm.generate(question, contexts)
+    
+    # 质量评估
+    from services.evaluation_service import evaluate_qa
+    eval_result = None
+    try:
+        eval_result = evaluate_qa(question, answer, contexts)
+    except Exception as e:
+        print(f"RAG 评估失败: {e}")
+
     return {
         "question": question,
         "answer": answer,
@@ -91,4 +104,5 @@ def ask_question(question: str, top_k: int | None = None) -> Dict[str, Any]:
         "model": llm.model_name(),
         "answer_mode": "rag",
         "message": "本次回答已结合上传文件中的相关内容进行 RAG 增强。",
+        "evaluation": eval_result,
     }

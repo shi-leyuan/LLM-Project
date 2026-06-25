@@ -27,6 +27,14 @@ class LLMProvider:
 
         raise RuntimeError(f"不支持的 LLM_MODE: {settings.LLM_MODE}")
 
+    def generate_custom(self, prompt: str, system_prompt: str) -> str:
+        mode = settings.LLM_MODE.lower()
+        if mode == "api":
+            return self._generate_by_api(prompt, system_prompt)
+        if mode == "ollama":
+            return self._generate_by_ollama(prompt, system_prompt)
+        raise RuntimeError(f"不支持的 LLM_MODE: {settings.LLM_MODE}")
+
     def model_name(self) -> str:
         return (
             settings.LLM_MODEL

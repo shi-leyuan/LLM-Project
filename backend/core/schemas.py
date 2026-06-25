@@ -73,6 +73,7 @@ class ChatResponse(BaseModel):
     model: str
     answer_mode: str
     message: str
+    evaluation: Optional[Dict[str, Any]] = None
 
 
 class HealthResponse(BaseModel):
