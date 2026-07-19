@@ -10,6 +10,7 @@ from services.document_loader import extract_document_pages
 from services.chunker import chunk_pages
 from services.embedding_provider import embed_texts
 from services.metadata_store import upsert_file, delete_file as delete_meta, load_files, list_files
+from services.retrieval_service import build_embedding_text
 from services.vector_store import get_vector_store
 from services.rag_config_service import get_rag_config
 from services.transit_import_service import import_transit_file
@@ -40,6 +41,7 @@ def _load_file_or_404(file_id: str) -> Dict:
 
 
 SUPPORTED_EXTS = {".pdf", ".txt", ".md", ".docx", ".csv", ".xlsx", ".xls"}
+EMBEDDING_BATCH_SIZE = 64
 
 
 async def upload_document(file: UploadFile) -> dict:
@@ -229,13 +231,23 @@ def index_file(file_id: str) -> Dict:
     try:
         store = get_vector_store()
         store.delete_by_file(file_id)
-        embeddings = embed_texts([c["text"] for c in chunks])
-        store.add_chunks(chunks, embeddings)
+        # Source titles often contain the most useful search terms (for example,
+        # a regulation name).  Keep the original chunk text for display, but add
+        # the title only to the embedding input.
+        # Index in bounded batches so large CSV and Excel files do not require
+        # all embeddings to be held in memory at once.
+        for start in range(0, len(chunks), EMBEDDING_BATCH_SIZE):
+            batch = chunks[start : start + EMBEDDING_BATCH_SIZE]
+            embeddings = embed_texts(
+                [build_embedding_text(chunk) for chunk in batch]
+            )
+            store.add_chunks(batch, embeddings)
 
         meta.update({
             "vector_count": len(chunks),
             "chunks": len(chunks),
             "status": "indexed",
+            "embedding_strategy": "title_augmented_v1",
             "updated_at": _now(),
             "error": None,
         })

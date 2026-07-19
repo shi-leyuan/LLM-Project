@@ -1,11 +1,16 @@
-from typing import List, Dict
+from typing import List, Dict, Optional
 import requests
 from openai import OpenAI
 from core.config import settings
 
 
 class LLMProvider:
-    def generate(self, question: str, contexts: List[Dict]) -> str:
+    def generate(
+        self,
+        question: str,
+        contexts: List[Dict],
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> str:
         """
         contexts 有内容：RAG 模式，优先根据上传资料回答。
         contexts 为空：普通聊天模式，使用大模型自身知识回答。
@@ -20,11 +25,19 @@ class LLMProvider:
         mode = settings.LLM_MODE.lower()
 
         if mode == "api":
-            return self._generate_by_api(prompt, system_prompt)
+            return self._generate_by_api(prompt, system_prompt, history)
 
         if mode == "ollama":
-            return self._generate_by_ollama(prompt, system_prompt)
+            return self._generate_by_ollama(prompt, system_prompt, history)
 
+        raise RuntimeError(f"不支持的 LLM_MODE: {settings.LLM_MODE}")
+
+    def generate_custom(self, prompt: str, system_prompt: str) -> str:
+        mode = settings.LLM_MODE.lower()
+        if mode == "api":
+            return self._generate_by_api(prompt, system_prompt)
+        if mode == "ollama":
+            return self._generate_by_ollama(prompt, system_prompt)
         raise RuntimeError(f"不支持的 LLM_MODE: {settings.LLM_MODE}")
 
     def model_name(self) -> str:
@@ -71,7 +84,7 @@ class LLMProvider:
 回答规则：
 1. 如果资料中有明确依据，请优先依据资料回答。
 2. 如果资料只能部分回答，请先说明“根据已上传资料”，再补充必要的通用知识。
-3. 如果资料与问题无关，可以说明“上传资料中未找到直接相关内容”，然后基于你的通用知识进行回答。
+3. 如果资料与问题无关，基于你的通用知识进行回答。
 4. 不要编造上传资料中不存在的具体条款、页码、数字。
 5. 回答要使用中文，结构清晰。
 6. 如果使用了上传资料，回答末尾给出引用来源，格式为：来源：文件名，第X页。
@@ -84,7 +97,22 @@ class LLMProvider:
 
 请开始回答："""
 
-    def _generate_by_api(self, prompt: str, system_prompt: str) -> str:
+    def _sanitize_history(
+        self,
+        history: Optional[List[Dict[str, str]]],
+    ) -> List[Dict[str, str]]:
+        return [
+            {"role": item["role"], "content": item["content"]}
+            for item in (history or [])
+            if item.get("role") in {"user", "assistant"} and item.get("content")
+        ]
+
+    def _generate_by_api(
+        self,
+        prompt: str,
+        system_prompt: str,
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> str:
         if not settings.LLM_API_KEY:
             raise RuntimeError(
                 "LLM_API_KEY 为空，请在 backend/.env 中配置 API Key，或切换 LLM_MODE=ollama。"
@@ -97,36 +125,27 @@ class LLMProvider:
 
         resp = client.chat.completions.create(
             model=settings.LLM_MODEL,
-            messages=[
-                {
-                    "role": "system",
-                    "content": system_prompt,
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
+            messages=[{"role": "system", "content": system_prompt}]
+            + self._sanitize_history(history)
+            + [{"role": "user", "content": prompt}],
             temperature=0.3,
         )
 
         return resp.choices[0].message.content or ""
 
-    def _generate_by_ollama(self, prompt: str, system_prompt: str) -> str:
+    def _generate_by_ollama(
+        self,
+        prompt: str,
+        system_prompt: str,
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> str:
         url = settings.LOCAL_LLM_BASE.rstrip("/") + "/api/chat"
 
         payload = {
             "model": settings.LOCAL_LLM_MODEL,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": system_prompt,
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
+            "messages": [{"role": "system", "content": system_prompt}]
+            + self._sanitize_history(history)
+            + [{"role": "user", "content": prompt}],
             "stream": False,
             "options": {
                 "temperature": 0.3,

@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import statistics
 
 from services.transit_db_service import get_conn
@@ -45,6 +45,129 @@ def _deduplicate(items: List[str]) -> List[str]:
     return result
 
 
+def _normalize_station_name(value: str) -> str:
+    return "".join(str(value or "").strip().split())
+
+
+def _edit_distance(left: str, right: str) -> int:
+    """Small dependency-free Levenshtein implementation for station typos."""
+    if len(left) < len(right):
+        left, right = right, left
+
+    previous = list(range(len(right) + 1))
+    for left_index, left_char in enumerate(left, start=1):
+        current = [left_index]
+        for right_index, right_char in enumerate(right, start=1):
+            replace_cost = 0 if left_char == right_char else 1
+            current.append(
+                min(
+                    previous[right_index] + 1,
+                    current[right_index - 1] + 1,
+                    previous[right_index - 1] + replace_cost,
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def rank_station_names(name: str, candidates: List[str], limit: int = 10) -> List[Dict[str, Any]]:
+    """Rank exact/partial matches first, then accept only close typo corrections."""
+    query = _normalize_station_name(name)
+    if not query:
+        return []
+
+    ranked = []
+    for station in _deduplicate(candidates):
+        normalized_station = _normalize_station_name(station)
+        if not normalized_station:
+            continue
+
+        if normalized_station == query:
+            rank, method = 0, "exact"
+        elif normalized_station.startswith(query):
+            rank, method = 1, "prefix"
+        elif query in normalized_station:
+            rank, method = 2, "contains"
+        elif normalized_station in query:
+            rank, method = 3, "contained"
+        else:
+            distance = _edit_distance(query, normalized_station)
+            # Keep typo correction conservative: a 4-character station name
+            # accepts one differing character; longer names accept at most two.
+            max_distance = 1 if len(query) <= 5 else 2
+            if distance > max_distance:
+                continue
+            rank, method = 4, "fuzzy"
+
+        ranked.append(
+            {
+                "name": station,
+                "rank": rank,
+                "method": method,
+                "length_delta": abs(len(normalized_station) - len(query)),
+                "distance": _edit_distance(query, normalized_station),
+            }
+        )
+
+    ranked.sort(
+        key=lambda item: (
+            item["rank"],
+            item["distance"],
+            item["length_delta"],
+            item["name"],
+        )
+    )
+    return ranked[:limit]
+
+
+def _load_station_names(name: str) -> List[str]:
+    """Read partial candidates first; use all known station names for typo fixes."""
+    like = f"%{name}%"
+    candidates = []
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT name
+            FROM (
+                SELECT stop_name AS name FROM bus_stops
+                UNION
+                SELECT board_station AS name FROM ride_records
+                UNION
+                SELECT alight_station AS name FROM ride_records
+            )
+            WHERE name = ? OR name LIKE ?
+            """,
+            (name, like),
+        ).fetchall()
+        candidates.extend(row["name"] for row in rows)
+
+        if not candidates:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT name
+                FROM (
+                    SELECT stop_name AS name FROM bus_stops
+                    UNION
+                    SELECT board_station AS name FROM ride_records
+                    UNION
+                    SELECT alight_station AS name FROM ride_records
+                )
+                WHERE name IS NOT NULL AND TRIM(name) != ''
+                """
+            ).fetchall()
+            candidates.extend(row["name"] for row in rows)
+
+    return _deduplicate(candidates)
+
+
+def find_station_matches(name: str, limit: int = 10) -> List[Dict[str, Any]]:
+    name = str(name).strip()
+    if not name:
+        return []
+    return rank_station_names(name, _load_station_names(name), limit=limit)
+
+
 def find_station_candidates(name: str, limit: int = 10) -> List[str]:
     """
     根据用户输入的站点名，在 bus_stops 和 ride_records 中做简单模糊匹配。
@@ -52,78 +175,7 @@ def find_station_candidates(name: str, limit: int = 10) -> List[str]:
     用户输入：两江名居
     数据中可能是：两江名居C区
     """
-    name = str(name).strip()
-
-    if not name:
-        return []
-
-    like = f"%{name}%"
-
-    candidates = []
-
-    with get_conn() as conn:
-        # 先查线路站点表
-        rows = conn.execute(
-            """
-            SELECT DISTINCT stop_name AS name
-            FROM bus_stops
-            WHERE stop_name = ?
-               OR stop_name LIKE ?
-            LIMIT 50
-            """,
-            (name, like),
-        ).fetchall()
-
-        candidates.extend([row["name"] for row in rows])
-
-        # 再查乘车记录中的上车站
-        rows = conn.execute(
-            """
-            SELECT DISTINCT board_station AS name
-            FROM ride_records
-            WHERE board_station = ?
-               OR board_station LIKE ?
-            LIMIT 50
-            """,
-            (name, like),
-        ).fetchall()
-
-        candidates.extend([row["name"] for row in rows])
-
-        # 再查乘车记录中的下车站
-        rows = conn.execute(
-            """
-            SELECT DISTINCT alight_station AS name
-            FROM ride_records
-            WHERE alight_station = ?
-               OR alight_station LIKE ?
-            LIMIT 50
-            """,
-            (name, like),
-        ).fetchall()
-
-        candidates.extend([row["name"] for row in rows])
-
-    candidates = _deduplicate(candidates)
-
-    def score_station(station: str):
-        if station == name:
-            return (0, len(station))
-
-        if station.startswith(name):
-            return (1, len(station))
-
-        if name in station:
-            return (2, len(station))
-
-        if station in name:
-            return (3, len(station))
-
-        return (9, len(station))
-
-    candidates.sort(key=score_station)
-
-    return candidates[:limit]
+    return [item["name"] for item in find_station_matches(name, limit=limit)]
 
 
 def find_direct_routes(origin: str, destination: str) -> Dict:
@@ -133,8 +185,10 @@ def find_direct_routes(origin: str, destination: str) -> Dict:
     1. 两个站在同一个 line_no + direction 下
     2. 终点 stop_no > 起点 stop_no
     """
-    origin_candidates = find_station_candidates(origin)
-    dest_candidates = find_station_candidates(destination)
+    origin_matches = find_station_matches(origin)
+    dest_matches = find_station_matches(destination)
+    origin_candidates = [item["name"] for item in origin_matches]
+    dest_candidates = [item["name"] for item in dest_matches]
 
     if not origin_candidates:
         return {
@@ -142,6 +196,8 @@ def find_direct_routes(origin: str, destination: str) -> Dict:
             "reason": f"未找到与起点“{origin}”匹配的站点。",
             "origin_candidates": [],
             "destination_candidates": dest_candidates,
+            "origin_matches": [],
+            "destination_matches": dest_matches,
             "routes": [],
         }
 
@@ -151,6 +207,8 @@ def find_direct_routes(origin: str, destination: str) -> Dict:
             "reason": f"未找到与终点“{destination}”匹配的站点。",
             "origin_candidates": origin_candidates,
             "destination_candidates": [],
+            "origin_matches": origin_matches,
+            "destination_matches": [],
             "routes": [],
         }
 
@@ -181,6 +239,8 @@ def find_direct_routes(origin: str, destination: str) -> Dict:
     params = origin_candidates + dest_candidates
 
     routes = []
+    origin_match_by_name = {item["name"]: item for item in origin_matches}
+    dest_match_by_name = {item["name"]: item for item in dest_matches}
 
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -223,6 +283,8 @@ def find_direct_routes(origin: str, destination: str) -> Dict:
                     "destination_stop_no": dest_stop_no,
                     "stop_count": int(dest_stop_no - origin_stop_no),
                     "stops": stops,
+                    "origin_match": origin_match_by_name.get(row["origin_station"], {}),
+                    "destination_match": dest_match_by_name.get(row["destination_station"], {}),
                 }
             )
 
@@ -232,16 +294,30 @@ def find_direct_routes(origin: str, destination: str) -> Dict:
             "reason": f"未找到从“{origin}”到“{destination}”的直达线路。",
             "origin_candidates": origin_candidates,
             "destination_candidates": dest_candidates,
+            "origin_matches": origin_matches,
+            "destination_matches": dest_matches,
             "routes": [],
         }
 
-    # 优先推荐经过站数最少的路线
-    routes.sort(key=lambda x: x["stop_count"])
+    # Station-name confidence must win over a route with fewer stops.  For
+    # example, "嘉瑞大道" is an exact match and should not be replaced by the
+    # nearer-but-different "嘉瑞大道中段".
+    routes.sort(
+        key=lambda item: (
+            item.get("origin_match", {}).get("rank", 99),
+            item.get("destination_match", {}).get("rank", 99),
+            item["stop_count"],
+            int(item["line_no"]) if str(item["line_no"]).isdigit() else 999999,
+            item["direction"],
+        )
+    )
 
     return {
         "found": True,
         "origin_candidates": origin_candidates,
         "destination_candidates": dest_candidates,
+        "origin_matches": origin_matches,
+        "destination_matches": dest_matches,
         "routes": routes,
     }
 
@@ -442,6 +518,8 @@ def estimate_transit_travel(origin: str, destination: str) -> Dict:
         "destination_input": destination,
         "origin_candidates": origin_candidates,
         "destination_candidates": dest_candidates,
+        "origin_matches": route_result.get("origin_matches", []),
+        "destination_matches": route_result.get("destination_matches", []),
         "has_direct_route": route_result.get("found", False),
         "route_reason": route_result.get("reason"),
         "routes": routes,
@@ -475,12 +553,36 @@ def format_travel_answer(result: Dict) -> str:
 
         stop_names = [s["stop_name"] for s in stops]
 
+        origin_match = best_route.get("origin_match", {})
+        destination_match = best_route.get("destination_match", {})
+        match_labels = {
+            "exact": "精确",
+            "prefix": "前缀",
+            "contains": "包含",
+            "contained": "包含",
+            "fuzzy": "模糊",
+        }
+        if origin_station != origin:
+            parts.append(
+                f"已将起点“{origin}”匹配为“{origin_station}”"
+                f"（{match_labels.get(origin_match.get('method'), '候选')}匹配）。"
+            )
+        if destination_station != destination:
+            parts.append(
+                f"已将终点“{destination}”匹配为“{destination_station}”"
+                f"（{match_labels.get(destination_match.get('method'), '候选')}匹配）。"
+            )
+
         parts.append(
             f"从{origin_station}到{destination_station}可以乘坐 {line_no} 路，方向为 {direction}。"
         )
 
+        # stop_count 与 stops 都来自同一段 bus_stops 记录：
+        # stop_count 是起点到终点的站间数，不含起点、含终点；
+        # stops 则包含起点和终点。显式说明两个口径，避免看起来矛盾。
         parts.append(
-            f"该路线共经过 {stop_count} 站，站点顺序为："
+            f"该路线途经 {stop_count} 站（不含起点、含终点）；"
+            f"含起点和终点共 {len(stops)} 个站点，站点顺序为："
         )
 
         parts.append(" → ".join(stop_names))

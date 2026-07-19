@@ -32,7 +32,7 @@ class RAGConfig(BaseModel):
     chunk_size: int = 700
     chunk_overlap: int = 120
     top_k: int = 5
-    score_threshold: float = 0.2
+    score_threshold: float = Field(default=0.55, ge=0.55, le=1.0)
     auto_build_after_upload: bool = True
     allow_llm_without_context: bool = True
     ocr_enabled: bool = False
@@ -63,6 +63,7 @@ class SearchResponse(BaseModel):
 class ChatRequest(BaseModel):
     question: str
     top_k: Optional[int] = None
+    conversation_id: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -73,6 +74,9 @@ class ChatResponse(BaseModel):
     model: str
     answer_mode: str
     message: str
+    evaluation: Optional[Dict[str, Any]] = None
+    conversation_id: str
+    history_message_count: int = 0
 
 
 class HealthResponse(BaseModel):

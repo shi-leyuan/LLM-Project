@@ -148,3 +148,7 @@ export async function chat(questionOrPayload, topK) {
 
   return (await api.post("/api/chat", payload)).data;
 }
+
+export const deleteConversation = async (conversationId) => {
+  return (await api.delete(`/api/conversations/${conversationId}`)).data;
+};

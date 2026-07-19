@@ -104,7 +104,7 @@ conda create -n rag python=3.11 -y
 conda activate rag
 ```
 
-或者使用 venv：
+或者使用 venv：con
 
 ```bash
 python -m venv .venv

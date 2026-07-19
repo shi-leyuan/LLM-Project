@@ -11,6 +11,7 @@ METADATA_DIR = STORAGE_DIR / "metadata"
 TRANSIT_DB_PATH = STORAGE_DIR / "transit_data.db"
 FILES_META_PATH = METADATA_DIR / "files.json"
 RAG_CONFIG_PATH = METADATA_DIR / "rag_config.json"
+CONVERSATIONS_PATH = METADATA_DIR / "conversations.json"
 
 for d in [UPLOAD_DIR, PARSED_DIR, CHUNKS_DIR, VECTOR_DIR, METADATA_DIR]:
     d.mkdir(parents=True, exist_ok=True)
@@ -39,7 +40,7 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 700
     CHUNK_OVERLAP: int = 120
     TOP_K: int = 5
-    SCORE_THRESHOLD: float = 0.2
+    SCORE_THRESHOLD: float = 0.55
     AUTO_BUILD_AFTER_UPLOAD: bool = True
     ALLOW_LLM_WITHOUT_CONTEXT: bool = True
 
@@ -47,6 +48,12 @@ class Settings(BaseSettings):
     TESSERACT_CMD: str = ""
     POPPLER_PATH: str = ""
     OCR_LANG: str = "chi_sim+eng"
+
+    # Server-side chat memory.  Only the latest turns are sent back to the
+    # model, keeping conversation cost and prompt size bounded.
+    CHAT_MEMORY_TURNS: int = 20
+    CHAT_MEMORY_MAX_CHARS: int = 12000
+    CHAT_HISTORY_MAX_MESSAGES: int = 40
 
 
 settings = Settings()

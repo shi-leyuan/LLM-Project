@@ -76,6 +76,8 @@ backend/storage/chunks/*
 backend/storage/vector_db/*
 backend/storage/metadata/files.json
 backend/storage/metadata/rag_config.json
+backend/storage/metadata/conversations.json
+backend/storage/metadata/conversations.tmp
 
 !backend/storage/uploads/.gitkeep
 !backend/storage/parsed/.gitkeep

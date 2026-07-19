@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from core.config import settings
 from services.metadata_store import load_files, upsert_file
 from services.vector_store import get_vector_store
-from services.file_service import build_file_knowledge
+from services.file_service import index_file
 
 
 def vector_stats() -> Dict[str, Any]:
@@ -85,10 +85,12 @@ def rebuild_all_vectors() -> Dict[str, Any]:
     files = load_files()
     rebuilt = []
     failed = []
-    get_vector_store().clear()
+
+    # Re-index each file in place.  index_file removes and replaces only that
+    # file's vectors, so an interrupted rebuild cannot wipe unrelated files.
     for file_id in list(files.keys()):
         try:
-            meta = build_file_knowledge(file_id)
+            meta = index_file(file_id)
             rebuilt.append({"file_id": file_id, "file_name": meta.get("file_name", "")})
         except Exception as exc:
             failed.append({"file_id": file_id, "error": str(exc)})

@@ -52,7 +52,10 @@ def normalize_rag_config(config: Dict[str, Any]) -> Dict[str, Any]:
     top_k = max(1, min(top_k, 50))
 
     score_threshold = float(data.get("score_threshold", settings.SCORE_THRESHOLD) or 0)
-    score_threshold = max(-1.0, min(score_threshold, 1.0))
+    # Scores below 0.55 have produced unrelated CSV rows for short, generic
+    # Chinese queries.  Exact title/content matches are still retained by the
+    # lexical fallback in retrieval_service.
+    score_threshold = max(0.55, min(score_threshold, 1.0))
 
     return {
         "chunk_strategy": strategy,

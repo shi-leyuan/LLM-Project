@@ -27,7 +27,7 @@ export default function SearchPage() {
       setResults(list);
 
       if (list.length === 0) {
-        setMsg("未检索到结果。请确认已上传 PDF 并完成入库，或降低 score_threshold。");
+        setMsg("未检索到足够相关的结果。请确认文件已入库，并尝试使用更具体的关键词。");
       }
     } catch (error) {
       setResults([]);

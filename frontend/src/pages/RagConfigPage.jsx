@@ -150,13 +150,13 @@ export default function RagConfigPage({ onSaved }) {
 
             <Field
               label="score_threshold"
-              desc="低于该分数的检索结果会被过滤。"
+              desc="低于该分数的检索结果会被过滤；为避免无关命中，最低为 0.55。"
             >
               <input
                 className="input"
                 type="number"
                 step="0.01"
-                min="-1"
+                min="0.55"
                 max="1"
                 value={config.score_threshold}
                 onChange={(event) =>

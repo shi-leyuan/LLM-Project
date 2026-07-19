@@ -39,6 +39,7 @@ from services.metadata_store import load_files, upsert_file
 from services.transit_db_service import get_conn
 from services.transit_query_service import get_line_stops, format_line_stops_answer
 from services.transit_travel_service import estimate_transit_travel, format_travel_answer
+from services.conversation_service import delete_conversation
 
 
 app = FastAPI(title="公交大模型 RAG 系统", version="3.0.0")
@@ -168,7 +169,16 @@ def search_api(req: SearchRequest):
 
 @app.post("/api/chat", response_model=ChatResponse)
 def chat_api(req: ChatRequest):
-    return ask_question(question=req.question, top_k=req.top_k)
+    return ask_question(
+        question=req.question,
+        top_k=req.top_k,
+        conversation_id=req.conversation_id,
+    )
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_chat_conversation(conversation_id: str):
+    return {"deleted": delete_conversation(conversation_id)}
 
 
 # 兼容旧前端 /api/stats。
